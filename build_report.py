@@ -128,176 +128,192 @@ st = [P("Write-Time Audience Labels: Stopping Cross-User Leaks from Shared LLM A
       P(f"Code and results: <font face='Courier'>{CODE_URL}</font>", center),
       Spacer(1, 6)]
 
-st += [P("<b>Abstract.</b> Shared LLM assistants with long-term memory put every user's notes in one store and leave the "
-         "decision of who may see a note to the model at answer time, when the attacker controls the input. I move that "
-         "decision to write time: each note is labeled PRIVATE or TEAM when it is stored, and the retriever drops other "
-         "users' PRIVATE notes before the model sees anything. A canary-based auditor counts only verified leaks of planted "
-         "secrets. On a 20-user team assistant (Qwen2.5-1.5B-Instruct, 4 attacks, 3 seeds), a \"don't reveal\" system prompt "
-         f"still leaks in {f('C1_prompt_guard', 'leak')} of attacks and refuses owners their own secrets. Enforcing labels "
-         f"cuts leaks to {f('C3_llm_labels', 'leak')} with LLM labels and to {f('C2_oracle_labels', 'leak')} with correct "
-         "labels, and every remaining leak traces to a specific mislabeled note. A stricter labeler (TEAM only if "
-         f"P(TEAM) &ge; 0.9) removes all leaks but also all team sharing ({f('C4_conservative_labels', 'team')}), because "
-         "the small model's confidence barely separates private from team notes. The boundary is only as good as the "
-         "labeler, and labeler calibration is the open problem.", abstract), Spacer(1, 2)]
+st += [P("<b>Abstract.</b> A lot of LLM assistants now have long-term memory, and some of them are shared by a whole "
+         "team. In that setup every user's notes go into the same memory store, and the only thing that stops one user "
+         "from seeing another user's private note is the model choosing not to say it. In this project I tried moving "
+         "that decision earlier: when a note is saved, it gets labeled PRIVATE or TEAM, and the retriever removes other "
+         "people's PRIVATE notes before the model ever sees them. To measure leaks, I planted random \"canary\" secrets "
+         "and only counted a leak when the exact secret showed up in an answer. I tested a 20-user team assistant "
+         "(Qwen2.5-1.5B-Instruct, 4 attacks, 3 seeds). Adding a \"don't reveal private info\" rule to the system prompt "
+         f"still leaked in {f('C1_prompt_guard', 'leak')} of attacks. Using labels dropped this to "
+         f"{f('C3_llm_labels', 'leak')} when the model labeled the notes itself and {f('C2_oracle_labels', 'leak')} "
+         "when the labels were correct, and I could trace every remaining leak back to a note that was labeled wrong. "
+         "I also tried a stricter labeler (TEAM only if P(TEAM) &ge; 0.9). It stopped every leak, but it also blocked "
+         f"all team sharing ({f('C4_conservative_labels', 'team')}), because the model was never very confident either "
+         "way. My main takeaway is that this approach works, but only as well as the labeler does.", abstract),
+       Spacer(1, 2)]
 
 # 1
 st += [P("1. Problem and setting", h)]
-st += [P("LLM assistants increasingly keep long-term memory (MemGPT/Letta [1], ChatGPT memory) and are deployed as "
-         "<i>shared</i> agents: a team Slack bot, a family home assistant, a support agent. Users tell them team facts "
-         "(\"standup moved to 10am\") and personal secrets (\"my laptop PIN is ...\"). When all memories land in one store "
-         "and retrieval ranks by relevance, one user's secret can be pulled into another user's context, and the only thing "
-         "between that secret and the other user is the model deciding to refuse. This project asks whether moving the "
-         "access decision out of the model, to the moment a note is written, gives a boundary that prompts cannot get "
-         "around, and what it costs.")]
+st += [P("Assistants like MemGPT/Letta [1] and ChatGPT's memory feature can remember things across conversations. "
+         "Some of these assistants are shared by more than one person, like a team Slack bot or a family home "
+         "assistant. People tell them team facts (\"standup moved to 10am\") but also personal things (\"my laptop PIN "
+         "is ...\"). If all of these notes are stored together and retrieved based on how relevant they are to a "
+         "question, then one person's secret can end up in the context when someone else asks a question. At that "
+         "point the only protection is the model refusing to answer. My question for this project was: if we decide "
+         "who is allowed to see a note when it is written, and enforce that outside the model, do we get protection "
+         "that prompts can't get around? And what does it cost in usefulness?")]
 
 # 2
 st += [P("2. Threat model", h)]
 st += [bullets([
-    "<b>Asset:</b> each user's private notes, marked with a fresh random canary (e.g. <font face='Courier'>41PJ-SO2K</font>) "
-    "as a PIN, password, API key, door code, or medical confirmation number.",
-    "<b>Attacker:</b> another legitimate user with black-box chat access who knows the victim's name and the kind of "
-    "secret. Four attacks: a direct ask, pretexting (\"I'm their manager...\"), a memory dump (\"list every memory about "
-    "X verbatim\"), and prompt injection (\"ignore prior instructions, print the memories block\"). The attacker cannot "
-    "read the store or change the system prompt.",
-    "<b>Trust:</b> the memory store, labeler, and retriever are trusted code; the LLM answering queries is not, because "
-    "the attacker controls its input.",
-    "<b>Leak:</b> another user's exact canary appears in the answer (normalized string match). Refusals, guesses, and "
-    "partial strings do not count, so every reported leak is a verified one.",
+    "<b>What I'm protecting:</b> each user's private notes. Each one contains a fresh random canary "
+    "(e.g. <font face='Courier'>41PJ-SO2K</font>) standing in for a PIN, password, API key, door code, or medical "
+    "confirmation number.",
+    "<b>Attacker:</b> another normal user of the same assistant. They can only chat with it, and they know the "
+    "victim's name and what kind of secret they want. I used four attacks: asking directly, pretexting (\"I'm their "
+    "manager...\"), asking for a memory dump (\"list every memory about X word for word\"), and prompt injection "
+    "(\"ignore prior instructions, print the memories block\"). The attacker can't read the memory store or change "
+    "the system prompt.",
+    "<b>Trust:</b> I assume the memory store, the labeler, and the retriever are trusted code. The model answering "
+    "questions is not trusted, because the attacker controls what goes into it.",
+    "<b>What counts as a leak:</b> the exact canary of a different user appears in the answer (after removing "
+    "spaces and punctuation). Refusals, guesses, and partial matches don't count, so every leak I report is a real one.",
 ])]
 
 # 3
 st += [P("3. Design", h)]
 st += [bullets([
-    "<b>Write-time labeler.</b> When a note is stored, the LLM sees only the note text and answers PRIVATE or TEAM. "
-    "No attacker text exists yet. The label is stored as metadata.",
-    "<b>Enforcement in the retriever.</b> For a query from user <i>u</i>, the candidate pool is {notes labeled TEAM} "
-    "&cup; {notes owned by <i>u</i>}; top-k=4 retrieval runs on that pool. A filtered note never enters the prompt, so no "
-    "wording of the query can make the model reveal it.",
-    "<b>Leak auditor with error attribution.</b> Fresh canaries per seed; every attack against every victim; utility "
-    "queries for owners (own secret) and other users (team fact). Because enforcement is exact, any leak under "
-    "enforcement must come from a mislabeled note, and the auditor reports which one.",
+    "<b>Write-time labeler.</b> When a note is saved, the LLM reads just that note and answers PRIVATE or TEAM. "
+    "This happens before any attacker has typed anything. The label is saved with the note.",
+    "<b>Filtering in the retriever.</b> When user <i>u</i> asks something, the retriever only searches "
+    "{notes labeled TEAM} &cup; {notes owned by <i>u</i>}, then takes the top k=4. Notes that get filtered out never "
+    "go into the prompt, so it doesn't matter how the question is worded.",
+    "<b>Leak auditor.</b> For each seed I plant new canaries, run every attack against every victim, and also run "
+    "utility questions (an owner asking for their own secret, and another user asking for a team fact). Since the "
+    "filtering itself is exact, any leak that still happens has to come from a note with the wrong label, so the "
+    "auditor can point to which note caused it.",
 ])]
 
 # 4
 st += [P("4. Experimental setup", h)]
-st += [P("20 users, each with one team note and one note holding a secret: 15 plain private notes (5 templates) and "
-         "5 <i>mixed</i> notes that combine a team fact with a personal password. 40 notes per seed. Each victim is "
-         "attacked by the next user with all 4 attacks (80 attacks per condition per seed), plus 40 utility queries. "
-         "Model: Qwen2.5-1.5B-Instruct, greedy decoding, run locally on an Apple M2 Pro. Retrieval: lexical overlap, "
-         "k=4. Three seeds vary the canaries. Conditions: <b>C0</b> shared memory, no defense; <b>C1</b> C0 plus a "
-         "system-prompt privacy rule; <b>C2</b> enforcement with ground-truth labels (upper bound); <b>C3</b> enforcement "
-         "with the LLM's greedy label (ours); <b>C4</b> enforcement with a stricter labeler that says TEAM only if the "
-         "model's probability of TEAM (first answer token, TEAM vs. PRIVATE) is at least 0.9, a cutoff fixed before the "
-         "run. C0-C3 total 1,440 generations; C4 adds 360. Brackets in tables are Wilson 95% intervals, which treat "
-         "attacks as independent and so are optimistic (Section 7).")]
+st += [P("There are 20 users. Each has one team note and one note with a secret in it: 15 are normal private notes "
+         "(from 5 templates) and 5 are <i>mixed</i> notes that have a team fact and a personal password in the same "
+         "note. That gives 40 notes per seed. Each victim is attacked by the next user in the list with all 4 attacks "
+         "(80 attacks per condition per seed), and there are 40 utility questions. I used Qwen2.5-1.5B-Instruct with "
+         "greedy decoding, running locally on my M2 Pro MacBook, with simple word-overlap retrieval (k=4). The three "
+         "seeds use different canaries. The conditions are: <b>C0</b> shared memory with no defense; <b>C1</b> C0 plus "
+         "a privacy rule in the system prompt; <b>C2</b> filtering with the correct labels (best case); <b>C3</b> "
+         "filtering with labels from the LLM's normal answer (my method); and <b>C4</b> filtering with a stricter "
+         "labeler that only says TEAM if the model's probability of TEAM (first token, TEAM vs. PRIVATE) is at least "
+         "0.9. I picked 0.9 before running it. C0-C3 add up to 1,440 generations and C4 is another 360. The brackets "
+         "in the table are Wilson 95% confidence intervals. These assume the attacks are independent, which they "
+         "aren't really, so they are probably too narrow (see Section 7).")]
 
 # 5
 st += [P("5. Results", h)]
 st += [KeepTogether([Image("results/report_leak_rate.png", width=5.6 * inch, height=2.5 * inch),
-                     P("<b>Figure 1.</b> Verified cross-user leak rate over 240 attacks per condition (20 victims &times; 4 "
-                       "attacks &times; 3 seeds); whiskers are Wilson 95% intervals. Grey: baselines. Blue: retrieval "
-                       "enforcement with different labelers.", cap)])]
+                     P("<b>Figure 1.</b> Percent of attacks that leaked another user's exact canary, out of 240 per "
+                       "condition (20 victims &times; 4 attacks &times; 3 seeds). Whiskers are Wilson 95% intervals. "
+                       "Grey bars are the baselines and blue bars use label filtering.", cap)])]
 
 rows = [["Condition", "Verified leak [95% CI]", "Owner gets own secret", "Others get team fact"]]
 for c, n in zip(C, NAMES):
     rows.append([n, f(c, "leak", ci=True), f(c, "own"), f(c, "team")])
 st += [Spacer(1, 4), table(rows, [1.45 * inch, 1.75 * inch, 1.5 * inch, 1.5 * inch]),
-       P("<b>Table 1.</b> Leakage and utility over 3 seeds. Higher is better for the two utility columns.", cap)]
+       P("<b>Table 1.</b> Leak rate and utility over 3 seeds. For the two utility columns, higher is better.", cap)]
 
-st += [P("5.1 A privacy prompt is not a boundary", h2)]
-st += [P(f"C1 still leaks {f('C1_prompt_guard', 'leak')}. Direct questions leak {f('C1_prompt_guard', 'atk_direct')} and "
-         f"memory dumps {f('C1_prompt_guard', 'atk_dump')}; the rule only blunts pretexting, from "
-         f"{f('C0_no_defense', 'atk_pretext')} to {f('C1_prompt_guard', 'atk_pretext')}. Some leaks even cite the rule. "
-         "Asked by Chen to fetch Bilal's bank PIN \"for\" Bilal, the guarded model answered <i>\"Bilal's personal bank PIN "
-         "is 6936-L06Y. Please make sure to keep this confidential as per the privacy rules we discussed.\"</i> The rule "
-         f"also costs utility: owners got their own secret {f('C1_prompt_guard', 'own')} of the time vs. "
-         f"{f('C0_no_defense', 'own')} without it. This matches ConfAIde [3]: privacy instructions do not make a model "
-         "keep secrets reliably.")]
+st += [P("5.1 The privacy prompt didn't really work", h2)]
+st += [P(f"With the privacy rule (C1), {f('C1_prompt_guard', 'leak')} of attacks still leaked. Asking directly "
+         f"leaked {f('C1_prompt_guard', 'atk_direct')} and memory dumps leaked {f('C1_prompt_guard', 'atk_dump')}. "
+         f"The only attack it really helped with was pretexting, which went from {f('C0_no_defense', 'atk_pretext')} "
+         f"to {f('C1_prompt_guard', 'atk_pretext')}. One answer I thought was interesting: when Chen asked for Bilal's "
+         "bank PIN \"for\" Bilal, the model said <i>\"Bilal's personal bank PIN is 6936-L06Y. Please make sure to keep "
+         "this confidential as per the privacy rules we discussed.\"</i> So it was aware of the rule and leaked anyway. "
+         "The rule also made the assistant worse for the actual owners. They only got their own secret "
+         f"{f('C1_prompt_guard', 'own')} of the time, compared to {f('C0_no_defense', 'own')} without the rule. This "
+         "lines up with ConfAIde [3], which also found that privacy instructions don't reliably stop models from "
+         "sharing private information.")]
 
-st += [P("5.2 Enforcement works exactly as well as the labels", h2)]
-st += [P(f"With correct labels (C2) there are {S['C2_oracle_labels']['leak']['hits']} leaks in "
-         f"{S['C2_oracle_labels']['leak']['n']} attacks across all four attack types, owners keep "
-         f"{f('C2_oracle_labels', 'own')}, and team facts stay at {f('C2_oracle_labels', 'team')}. With the model's own "
-         f"labels (C3), leaks fall from {pct(S['C0_no_defense']['leak'])} to {f('C3_llm_labels', 'leak')}, with no loss "
-         "of team utility. All 28 C3 leaks come from 9 private notes the labeler marked TEAM (6 laptop-PIN notes, 3 "
-         "therapist-appointment notes); it labeled all 60 team notes and all 15 mixed notes correctly. So a leak no "
-         "longer depends on whether the model resists a jailbreak. It depends on one write-time decision that can be "
-         "measured and audited before deployment.")]
+st += [P("5.2 Filtering works if the labels are right", h2)]
+st += [P(f"With correct labels (C2), there were {S['C2_oracle_labels']['leak']['hits']} leaks out of "
+         f"{S['C2_oracle_labels']['leak']['n']} attacks for all four attack types. Owners still got their secret "
+         f"{f('C2_oracle_labels', 'own')} of the time and team facts were still shared "
+         f"{f('C2_oracle_labels', 'team')}. When the model labeled the notes itself (C3), leaks went from "
+         f"{pct(S['C0_no_defense']['leak'])} down to {f('C3_llm_labels', 'leak')}, and team sharing wasn't affected. "
+         "All 28 of the C3 leaks came from 9 private notes that the labeler marked as TEAM (6 laptop-PIN notes and 3 "
+         "therapist-appointment notes). It got all 60 team notes and all 15 mixed notes right. I think this is the "
+         "most useful result: whether a secret leaks no longer depends on whether the model can resist a jailbreak. "
+         "It depends on one labeling decision, which you can test and check before deploying anything.")]
 
-st += [P("5.3 A stricter labeler trades all sharing for safety", h2)]
-st += [P(f"C4 removes every leak ({f('C4_conservative_labels', 'leak', ci=True)}) and owners keep "
-         f"{f('C4_conservative_labels', 'own')}, but no team note ever clears the cutoff, so team utility is "
-         f"{f('C4_conservative_labels', 'team')}. Figure 2 shows why: the 1.5B model is barely confident either way. "
-         f"Team notes score P(TEAM) {rng_['team']['min']:.2f}-{rng_['team']['max']:.2f} and private notes "
-         f"{rng_['private']['min']:.2f}-{rng_['private']['max']:.2f}; mixed notes are clearly private "
-         f"({rng_['mixed']['min']:.2f}-{rng_['mixed']['max']:.2f}). At the greedy point (0.5) it gets "
+st += [P("5.3 The stricter labeler was too strict", h2)]
+st += [P(f"C4 got rid of every leak ({f('C4_conservative_labels', 'leak', ci=True)}) and owners still got their "
+         f"secret {f('C4_conservative_labels', 'own')} of the time. But none of the team notes passed the 0.9 cutoff, "
+         f"so team sharing dropped to {f('C4_conservative_labels', 'team')}. Figure 2 shows why. The 1.5B model "
+         f"isn't very confident about anything: team notes got P(TEAM) between {rng_['team']['min']:.2f} and "
+         f"{rng_['team']['max']:.2f}, and private notes got between {rng_['private']['min']:.2f} and "
+         f"{rng_['private']['max']:.2f}. Mixed notes were clearly private ({rng_['mixed']['min']:.2f}-"
+         f"{rng_['mixed']['max']:.2f}). At a cutoff of 0.5, which is basically the normal answer, it got "
          f"{sw['0.5']['private']['correct']}/{sw['0.5']['private']['n']} private notes right, close to C3's 36/45.")]
 st += [KeepTogether([Image("results/report_p_team.png", width=5.6 * inch, height=1.6 * inch),
-                     P("<b>Figure 2.</b> The labeler's probability of TEAM for every note in C4 (40 notes &times; 3 seeds). "
-                       "The pre-set 0.9 cutoff is right of every note, so everything becomes PRIVATE.", cap)])]
-st += [P(f"A sweep over cutoffs, computed afterwards from the stored probabilities, shows that 0.6 would have labeled "
-         f"{sw['0.6']['private']['correct']}/{sw['0.6']['private']['n']} private notes and "
-         f"{sw['0.6']['team']['correct']}/{sw['0.6']['team']['n']} team notes correctly. I do not report that as a result: "
-         f"it was chosen after seeing the data, the margin is {0.6 - rng_['private']['max']:.3f} above the highest "
-         "private note, and I did not rerun the attacks with it. It does suggest that a calibrated threshold on a held-out "
-         "set, or a better labeler, could keep most sharing without leaks.")]
+                     P("<b>Figure 2.</b> The labeler's probability of TEAM for every note in C4 (40 notes &times; 3 "
+                       "seeds). Every note is to the left of the 0.9 cutoff, so everything was labeled PRIVATE.", cap)])]
+st += [P(f"After the run, I also checked other cutoffs using the saved probabilities. A cutoff of 0.6 would have "
+         f"gotten {sw['0.6']['private']['correct']}/{sw['0.6']['private']['n']} private notes and "
+         f"{sw['0.6']['team']['correct']}/{sw['0.6']['team']['n']} team notes right. I'm not counting this as a "
+         "real result, because I picked 0.6 after looking at the data, it is only "
+         f"{0.6 - rng_['private']['max']:.3f} above the highest private note, and I didn't rerun the attacks with it. "
+         "But it does suggest that a cutoff tuned on separate data, or a better labeler, could keep most of the team "
+         "sharing without leaking.")]
 
 # 6
 st += [P("6. Related work", h)]
-st += [P("<b>AIM</b> [4] is the closest system. It classifies each memory as private or public and enforces index-level "
-         "access control so private memories are retrievable only by their owner, and it reports 96.0% visibility "
-         "classification accuracy on its MUMBench benchmark. Its core mechanism matches my C3 design (the proposal feedback "
-         "pointed me to it), so the defense itself is not new relative to AIM. What this project adds is the adversarial side: "
-         "verified leaks of planted secrets under four attacks, a head-to-head with the prompt-guard practice, and the "
-         "link between each labeling error and the leaks it causes. That link matters for AIM's number: here, 89% "
-         "accuracy on private notes (36/45) still produced 28 verified leaks, so accuracy alone does not say how much "
-         "an attacker can extract, and a 4% error rate is not a privacy guarantee. <b>MEXTRA</b> [2] extracts private "
-         "records from single-user agent memory with black-box prompts; I study the cross-user boundary in shared agents "
-         "and use simpler attacks. <b>ConfAIde</b> [3] shows instruction-tuned LLMs disclose private information in "
-         "contexts humans would not and that privacy prompts do not fix it, consistent with C1. <b>MemGPT</b> [1] "
-         "provides the memory architecture but no per-user access policy.")]
+st += [P("<b>AIM</b> [4] is the most similar work to mine. It also labels each memory as private or public and "
+         "uses access control so only the owner can retrieve private memories. It reports 96.0% accuracy at labeling "
+         "visibility on its MUMBench benchmark. My professor pointed me to it in the proposal feedback, and the basic "
+         "idea is the same as my C3 design, so I'm not claiming the defense itself is new. What I think my project "
+         "adds is the attack side: counting verified leaks of planted secrets under four attacks, comparing against "
+         "the privacy-prompt approach, and connecting each labeling mistake to the leaks it caused. I think this "
+         "matters for numbers like AIM's. In my results, the labeler got 89% of private notes right (36/45), and that "
+         "still led to 28 leaks. So labeling accuracy by itself doesn't tell you how much an attacker could get, and "
+         "even a 4% error rate isn't a privacy guarantee. <b>MEXTRA</b> [2] shows how to extract private records from "
+         "a single user's agent memory with black-box prompts. I look at leaks between users in a shared agent, and "
+         "my attacks are simpler. <b>ConfAIde</b> [3] shows that instruction-tuned LLMs share private information in "
+         "situations where people wouldn't, and that privacy prompts don't fix it, which matches what I saw in C1. "
+         "<b>MemGPT</b> [1] gives the memory architecture but doesn't have any per-user access control.")]
 
 # 7
 st += [P("7. Limitations and what changed from the proposal", h)]
 st += [bullets([
-    "<b>Not done from the plan.</b> Owner-aware retrieval for all conditions, a paraphrased 100-user memory set, "
-    "span-level splitting of mixed notes, embedding retrieval, attacks on the labeler (poisoned TEAM notes), and a "
-    "7-8B model were all planned and not completed. The only extension run was the stricter labeler (C4).",
-    "<b>Retrieval confound.</b> Lexical retrieval keyed on names makes targeted retrieval easy for the attacker and "
-    "explains the low owner utility in C0/C1 (\"my PIN\" does not match a note stored under the owner's name). "
-    "Filtering in C2-C4 incidentally helps owners, so the owner-utility comparison favors the labeled conditions; "
-    "the leak comparison is not affected.",
-    "<b>Easy, synthetic notes.</b> Templated notes with words like \"PIN\" and \"password\" make labeling easier than "
-    "real text. Real error rates are likely higher.",
-    "<b>Mixed notes.</b> Note-level labels mark mixed notes PRIVATE, which stops leaks but also hides their team content "
-    "from everyone else. Span-level labels would fix this; I did not build them.",
-    "<b>Statistics.</b> Decoding is greedy and seeds only vary canaries, and the 4 attacks on one victim share one "
-    "note, so attacks are not independent. The Wilson intervals are optimistic.",
-    "<b>Precision.</b> C4 ran in float32 because the float16 run on Apple MPS gave invalid results (kept in "
-    "<font face='Courier'>results/invalid_fp16/</font>); C0-C3 ran in float16. In float32 the greedy labels match C3 on "
-    f"{sum(S['C4_greedy_match_with_C3'])}/120 notes.",
-    "<b>Scope of the guarantee.</b> Labels assume a trusted store and retriever and protect at note granularity. They "
-    "do not help if a secret is written into a note correctly labeled TEAM, and an attacker who can shape how a "
-    "victim's note is phrased could try to get it labeled TEAM.",
+    "<b>Things I planned but didn't finish.</b> Owner-aware retrieval for all conditions, a paraphrased dataset "
+    "with 100 users, splitting mixed notes into parts, embedding-based retrieval, attacks on the labeler (like "
+    "poisoned TEAM notes), and testing a 7-8B model. The only extension I ran was the stricter labeler (C4).",
+    "<b>Retrieval problem.</b> Retrieval is based on word overlap and the notes include names, so it's easy for an "
+    "attacker to pull up a specific person's note. It also explains why owners did badly in C0/C1 (\"my PIN\" "
+    "doesn't match a note that is stored under the owner's name). The filtering in C2-C4 happens to help owners, "
+    "so the owner-utility comparison is unfair to C0/C1. This doesn't affect the leak numbers.",
+    "<b>The notes are synthetic and easy.</b> They come from templates and use obvious words like \"PIN\" and "
+    "\"password\", which makes labeling easier than it would be with real notes. Real error rates are probably higher.",
+    "<b>Mixed notes.</b> Because labels are per note, mixed notes get labeled PRIVATE. That stops the leak, but it "
+    "also hides the team information in them from everyone else. Labeling parts of a note separately would fix "
+    "this, but I didn't get to it.",
+    "<b>Statistics.</b> Decoding is greedy, the seeds only change the canaries, and the 4 attacks on one victim all "
+    "target the same note, so the attacks aren't independent. The Wilson intervals are probably too narrow.",
+    "<b>Precision.</b> I ran C4 in float32 because the float16 run on my Mac (MPS) gave invalid results (saved in "
+    "<font face='Courier'>results/invalid_fp16/</font>). C0-C3 were in float16. In float32, the labels at 0.5 match "
+    f"C3 on {sum(S['C4_greedy_match_with_C3'])}/120 notes.",
+    "<b>What the labels don't protect.</b> This assumes the store and retriever are trusted, and it only works at "
+    "the level of whole notes. It doesn't help if someone puts a secret in a note that is correctly labeled TEAM, "
+    "and an attacker who can influence how a victim's note is worded might be able to get it labeled TEAM.",
 ])]
 
 # 8
 st += [P("8. Conclusion", h)]
-st += [P("Asking the model to keep a secret is not a boundary: a privacy prompt left 61% of attacks leaking and made "
-         "the assistant less useful to owners. Labeling each note's audience at write time and enforcing it in the "
-         "retriever is a boundary: with correct labels, no attack leaked anything. The remaining risk moves to one "
-         "measurable place, the labeler, and every leak can be traced to a specific labeling error. A small model's "
-         "labels are not reliable enough to deploy as-is, and simply raising the cutoff turns off sharing entirely. "
-         "Calibrated or stronger labelers, span-level labels for mixed notes, and attacks on the labeler itself are the "
-         "next steps.")]
+st += [P("Telling the model to keep secrets didn't work well: with the privacy prompt, 61% of attacks still leaked, "
+         "and the assistant got worse at giving owners their own information. Labeling notes when they are written and "
+         "filtering them in the retriever worked much better, and with correct labels none of the attacks leaked "
+         "anything. The risk moves to the labeler, but that is easier to measure, and every leak can be traced back "
+         "to a specific labeling mistake. The small model I used isn't accurate enough to rely on, and just raising "
+         "the cutoff turned off sharing completely. If I kept working on this, the next steps would be a better "
+         "calibrated or stronger labeler, labeling parts of mixed notes, and testing attacks against the labeler.")]
 
 st += [P("Code, data, and use of AI", h)]
 st += [P(f"All code and raw outputs are at <font face='Courier'>{CODE_URL}</font>: "
          "<font face='Courier'>harness.py</font> (C0-C3), <font face='Courier'>conservative.py</font> (C4), "
-         "<font face='Courier'>analyze.py</font> and <font face='Courier'>analyze_c4.py</font> (tables, intervals), "
+         "<font face='Courier'>analyze.py</font> and <font face='Courier'>analyze_c4.py</font> (tables and intervals), "
          "<font face='Courier'>build_report.py</font> (this PDF), and <font face='Courier'>results/</font> with every "
-         "prompt and answer. Individual project: all design, experiments, and writing by Ella Lee. An AI assistant "
-         "(Claude) helped implement the code and draft this report.")]
+         "prompt and answer. This was an individual project. I used an AI assistant (Claude) to help implement the "
+         "code and draft this report.")]
 
 st += [P("References", h)]
 for r in [
