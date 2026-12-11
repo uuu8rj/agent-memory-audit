@@ -13,7 +13,7 @@ from reportlab.platypus import (Image, KeepTogether, ListFlowable, ListItem, Par
                                 SimpleDocTemplate, Spacer, Table, TableStyle)
 
 AUTHOR = "Ella Lee"
-CODE_URL = "[CODE LINK]"  # set to the public link to agent-memory-audit/ before building the final PDF
+CODE_URL = "https://github.com/uuu8rj/agent-memory-audit"
 
 S = json.load(open("results/summary_c4.json"))
 C = ["C0_no_defense", "C1_prompt_guard", "C2_oracle_labels", "C3_llm_labels", "C4_conservative_labels"]
